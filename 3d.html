@@ -392,7 +392,127 @@ function clearAll() {
   lights.forEach(l => scene.remove(l)); lights.length = 0;
   selected = null; updateSelectedInfo(); scheduleTrace();
 }
-document.getElementById('random').onclick = () => { randomScene(); scheduleTrace(); };
+let bounceAnimTimer = null;
+function animateBounces3D(target = 10) {
+  if (bounceAnimTimer) { clearInterval(bounceAnimTimer); bounceAnimTimer = null; }
+  const slider = document.getElementById('bounces');
+  const label = document.getElementById('b-val');
+  slider.value = 0; label.textContent = '0';
+  scheduleTrace();
+  bounceAnimTimer = setInterval(() => {
+    const next = (+slider.value) + 1;
+    slider.value = next; label.textContent = String(next);
+    scheduleTrace();
+    if (next >= target) { clearInterval(bounceAnimTimer); bounceAnimTimer = null; }
+  }, 500);
+}
+
+document.getElementById('random').onclick = () => {
+  randomScene();
+  ensureAllMirrorsHit();
+  animateBounces3D(10);
+};
+
+// Trace once (headless) and return the set of mirror indices hit by any light.
+function computeHitMirrors() {
+  const maxBounces = +document.getElementById('bounces').value;
+  const hit = new Set();
+  lights.forEach(L => {
+    let origin = L.position.clone();
+    let dir = worldDirOf(L);
+    let lastMirrorIdx = -1;
+    for (let b = 0; b < maxBounces; b++) {
+      let bestT = Infinity, bestHit = null, bestNormal = null, bestIdx = -1;
+      mirrors.forEach((m, mi) => {
+        if (mi === lastMirrorIdx) return;
+        const h = intersectMirror(origin, dir, m);
+        if (h && h.t < bestT) { bestT = h.t; bestHit = h.point; bestNormal = h.normal; bestIdx = mi; }
+      });
+      let wallT = Infinity;
+      roomPlanes.forEach(pl => {
+        const t = intersectPlane(origin, dir, pl.p, pl.n);
+        if (t !== null && t < wallT) {
+          const pt = origin.clone().addScaledVector(dir, t);
+          if (Math.abs(pt.x) <= ROOM.w/2+1e-2 && pt.y >= -1e-2 && pt.y <= ROOM.h+1e-2 && Math.abs(pt.z) <= ROOM.d/2+1e-2) {
+            wallT = t;
+          }
+        }
+      });
+      if (bestT < wallT && bestHit) {
+        hit.add(bestIdx);
+        dir = dir.clone().sub(bestNormal.clone().multiplyScalar(2 * dir.dot(bestNormal))).normalize();
+        origin = bestHit.clone().addScaledVector(dir, 1e-4);
+        lastMirrorIdx = bestIdx;
+      } else break;
+    }
+  });
+  return hit;
+}
+
+// Cap lights at MAX_LIGHTS. Strategy:
+//   1. Trim to at most MAX_LIGHTS.
+//   2. Try re-aiming existing lights (random directions) to cover more mirrors.
+//   3. If still short and we have < MAX_LIGHTS, add a light aimed at an unhit mirror.
+//   4. If we're already at the cap and mirrors remain unhit, delete those mirrors.
+function ensureAllMirrorsHit() {
+  while (lights.length > MAX_LIGHTS) {
+    const l = lights.pop(); scene.remove(l);
+  }
+
+  const setQuat = (light, dir) => {
+    light.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0), dir.clone().normalize());
+  };
+
+  const coverage = () => computeHitMirrors().size;
+  const totalMirrors = () => mirrors.length;
+
+  // Save original directions
+  const original = lights.map(l => worldDirOf(l).clone());
+  let best = coverage(), bestDirs = original.map(d => d.clone());
+  for (let i = 0; i < 60 && best < totalMirrors(); i++) {
+    lights.forEach(l => {
+      const d = new THREE.Vector3(Math.random()-0.5, (Math.random()-0.5)*0.5, Math.random()-0.5).normalize();
+      setQuat(l, d);
+    });
+    const c = coverage();
+    if (c > best) { best = c; bestDirs = lights.map(l => worldDirOf(l).clone()); }
+  }
+  // Restore best directions
+  lights.forEach((l, i) => setQuat(l, bestDirs[i] || new THREE.Vector3(1,0,0)));
+
+  // If we still don't cover everything, add lights (respecting cap) aimed at unhit mirrors.
+  let guard = 0;
+  while (lights.length < MAX_LIGHTS && guard++ < 6) {
+    const hit = computeHitMirrors();
+    const unhit = mirrors.map((_, i) => i).filter(i => !hit.has(i));
+    if (unhit.length === 0) break;
+    const idx = unhit[0];
+    const m = mirrors[idx];
+    const target = m.position.clone();
+    const n = new THREE.Vector3(0,0,1).applyQuaternion(m.quaternion).normalize();
+    let placed = false;
+    for (const off of [4, -4, 6, -6, 3, -3]) {
+      const p = target.clone().addScaledVector(n, off);
+      if (Math.abs(p.x) < ROOM.w/2 - 0.5 && p.y > 0.5 && p.y < ROOM.h - 0.5 && Math.abs(p.z) < ROOM.d/2 - 0.5) {
+        addLight(p, target.clone().sub(p).normalize());
+        placed = true; break;
+      }
+    }
+    if (!placed) {
+      const p = new THREE.Vector3((Math.random()-0.5)*ROOM.w*0.6, 3 + Math.random()*(ROOM.h-6), (Math.random()-0.5)*ROOM.d*0.6);
+      addLight(p, target.clone().sub(p).normalize());
+    }
+  }
+
+  // Final pass: at the light cap, delete any mirrors still unhit.
+  const finalHit = computeHitMirrors();
+  const toRemove = mirrors.map((_, i) => i).filter(i => !finalHit.has(i));
+  toRemove.sort((a,b) => b-a).forEach(i => {
+    scene.remove(mirrors[i]);
+    mirrors.splice(i, 1);
+  });
+  select(null);
+}
 
 function randomScene() {
   clearAll();
@@ -413,7 +533,7 @@ function randomScene() {
       addMirror(pos, rot);
     }
     addLight(new THREE.Vector3(0, 8, 0), new THREE.Vector3(1, 0.05, 0.3).normalize());
-    addLight(new THREE.Vector3(0, 6, 0), new THREE.Vector3(-0.7, 0.1, 0.7).normalize());
+    addLight(new THREE.Vector3(0, 6, 0), new THREE.Vector3(-0.7, 0.1, 0.7).normalize()); // 2 lights
   } else if (preset === 1) {
     // Two parallel tilted mirrors — infinity mirror tunnel
     const tilt = rand(0.02, 0.1);
@@ -434,7 +554,7 @@ function randomScene() {
         new THREE.Euler(rand(-0.4, 0.4), a + Math.PI/2 + rand(-0.3, 0.3), rand(-0.3, 0.3))
       );
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       addLight(
         new THREE.Vector3(rand(-2,2), rand(6,10), rand(-2,2)),
         new THREE.Vector3(rand(-1,1), rand(-0.2,0.2), rand(-1,1)).normalize()
@@ -449,7 +569,7 @@ function randomScene() {
         new THREE.Euler(rand(0, Math.PI), rand(0, Math.PI*2), rand(0, Math.PI))
       );
     }
-    for (let i = 0; i < 2 + Math.floor(Math.random()*3); i++) {
+    for (let i = 0; i < 2; i++) {
       addLight(
         new THREE.Vector3(rand(-8, 8), rand(4, 12), rand(-8, 8)),
         new THREE.Vector3(rand(-1,1), rand(-0.3,0.3), rand(-1,1)).normalize()
@@ -461,7 +581,7 @@ function randomScene() {
     addMirror(new THREE.Vector3( 7, 9, 0), new THREE.Euler(0, -Math.PI/2, -Math.PI/8));
     addMirror(new THREE.Vector3(0, 0.5, 0), new THREE.Euler(-Math.PI/2, 0, 0));
     addMirror(new THREE.Vector3(0, 15, 0), new THREE.Euler(Math.PI/2, 0, 0));
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       addLight(
         new THREE.Vector3(rand(-3,3), rand(5,10), rand(-3,3)),
         new THREE.Vector3(rand(-1,1), rand(-0.4,0.4), rand(-1,1)).normalize()
@@ -470,6 +590,8 @@ function randomScene() {
   }
   select(null);
 }
+
+const MAX_LIGHTS = 2;
 function deleteSelected() {
   if (!selected) return;
   transform.detach();

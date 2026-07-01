@@ -68,7 +68,72 @@ tools.forEach(t => {
 document.getElementById('angle').oninput = e => { state.angleDeg = +e.target.value; draw(); };
 document.getElementById('bounces').oninput = e => { state.maxBounces = +e.target.value; draw(); };
 document.getElementById('clear').onclick = () => { state.mirrors = []; draw(); };
-document.getElementById('random').onclick = () => { randomScene(); draw(); };
+let bounceAnimTimer = null;
+function animateBounces(target = 10) {
+  if (bounceAnimTimer) { clearInterval(bounceAnimTimer); bounceAnimTimer = null; }
+  state.maxBounces = 0;
+  document.getElementById('bounces').value = 0;
+  draw();
+  bounceAnimTimer = setInterval(() => {
+    state.maxBounces += 1;
+    document.getElementById('bounces').value = state.maxBounces;
+    draw();
+    if (state.maxBounces >= target) { clearInterval(bounceAnimTimer); bounceAnimTimer = null; }
+  }, 500);
+}
+
+document.getElementById('random').onclick = () => { randomSceneWithCoverage(); draw(); animateBounces(10); };
+
+function hitMirrorSet() {
+  const segs = traceRay();
+  const s = new Set();
+  segs.forEach(x => { if (x.hitMirror != null && x.hitMirror >= 0) s.add(x.hitMirror); });
+  return s;
+}
+
+function randomSceneWithCoverage() {
+  const attempts = 40;
+  let bestState = null, bestCoverage = -1;
+  for (let i = 0; i < attempts; i++) {
+    randomScene();
+    const hit = hitMirrorSet();
+    const coverage = hit.size / Math.max(1, state.mirrors.length);
+    if (coverage > bestCoverage) {
+      bestCoverage = coverage;
+      bestState = {
+        mirrors: JSON.parse(JSON.stringify(state.mirrors)),
+        light: { ...state.light }, angleDeg: state.angleDeg, maxBounces: state.maxBounces,
+      };
+      if (coverage >= 1) break;
+    }
+    // Try just re-aiming the light before generating a whole new scene
+    for (let j = 0; j < 30; j++) {
+      state.angleDeg = Math.random() * 360;
+      const h = hitMirrorSet();
+      const c = h.size / Math.max(1, state.mirrors.length);
+      if (c > bestCoverage) {
+        bestCoverage = c;
+        bestState = {
+          mirrors: JSON.parse(JSON.stringify(state.mirrors)),
+          light: { ...state.light }, angleDeg: state.angleDeg, maxBounces: state.maxBounces,
+        };
+        if (c >= 1) break;
+      }
+    }
+    if (bestCoverage >= 1) break;
+  }
+  // Apply best; then prune any still-unhit mirrors so every visible mirror is used.
+  state.mirrors = bestState.mirrors;
+  state.light = bestState.light;
+  state.angleDeg = bestState.angleDeg;
+  state.maxBounces = bestState.maxBounces;
+  const hit = hitMirrorSet();
+  if (hit.size < state.mirrors.length) {
+    state.mirrors = state.mirrors.filter((_, i) => hit.has(i));
+  }
+  document.getElementById('angle').value = Math.round(state.angleDeg);
+  document.getElementById('bounces').value = state.maxBounces;
+}
 
 function randomScene() {
   const W = canvas.width, H = canvas.height;
