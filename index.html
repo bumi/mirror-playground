@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Mirror Reflection Playground</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #0e1116; color: #e6edf3; font-family: -apple-system, system-ui, sans-serif; overflow: hidden; }
+  #toolbar {
+    position: fixed; top: 12px; left: 12px; z-index: 10;
+    background: rgba(22,27,34,0.9); padding: 10px 14px; border-radius: 8px;
+    display: flex; gap: 8px; align-items: center; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+  }
+  button {
+    background: #21262d; color: #e6edf3; border: 1px solid #30363d;
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  button:hover { background: #30363d; }
+  button.active { background: #1f6feb; border-color: #1f6feb; }
+  label { font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  input[type=range] { width: 100px; }
+  #hint { position: fixed; bottom: 10px; left: 12px; font-size: 12px; opacity: 0.6; z-index: 10; }
+  #total { position: fixed; top: 12px; right: 12px; background: rgba(22,27,34,0.9); padding: 10px 14px; border-radius: 8px; font-size: 13px; z-index: 10; }
+  canvas { display: block; cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="toolbar">
+  <button id="tool-light" class="active">Light</button>
+  <button id="tool-mirror">Add Mirror</button>
+  <button id="tool-select">Select/Move</button>
+  <button id="tool-delete">Delete</button>
+  <label>Angle <input type="range" id="angle" min="0" max="360" value="30" /></label>
+  <label>Bounces <input type="range" id="bounces" min="1" max="50" value="20" /></label>
+  <button id="clear">Clear</button>
+  <button id="random">🎲 Random</button>
+  <a href="3d.html" style="text-decoration:none; margin-left:8px;"><button>3D →</button></a>
+</div>
+<div id="total">Total path: <span id="total-val">0</span> px</div>
+<div id="hint">Click "Add Mirror" then click two points to place a mirror. Drag endpoints/light to move. "Select/Move" to drag; "Delete" then click to remove.</div>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; draw(); }
+window.addEventListener('resize', resize);
+
+const state = {
+  light: { x: 200, y: 400 },
+  mirrors: [
+    { a: {x: 500, y: 200}, b: {x: 700, y: 250} },
+    { a: {x: 500, y: 600}, b: {x: 700, y: 550} },
+  ],
+  angleDeg: 30,
+  maxBounces: 20,
+  tool: 'light',
+  pendingMirror: null,
+  drag: null,
+};
+
+const tools = ['light','mirror','select','delete'];
+tools.forEach(t => {
+  document.getElementById('tool-'+t).onclick = () => {
+    state.tool = t;
+    tools.forEach(x => document.getElementById('tool-'+x).classList.toggle('active', x===t));
+    state.pendingMirror = null;
+  };
+});
+document.getElementById('angle').oninput = e => { state.angleDeg = +e.target.value; draw(); };
+document.getElementById('bounces').oninput = e => { state.maxBounces = +e.target.value; draw(); };
+document.getElementById('clear').onclick = () => { state.mirrors = []; draw(); };
+document.getElementById('random').onclick = () => { randomScene(); draw(); };
+
+function randomScene() {
+  const W = canvas.width, H = canvas.height;
+  const cx = W/2, cy = H/2;
+  const R = Math.min(W, H) * 0.35;
+  state.mirrors = [];
+  state.maxBounces = 40;
+  document.getElementById('bounces').value = 40;
+  const preset = Math.floor(Math.random() * 5);
+
+  if (preset === 0) {
+    // Kaleidoscope: mirrors arranged as polygon facing inward
+    const n = 5 + Math.floor(Math.random()*4); // 5-8 sides
+    for (let i = 0; i < n; i++) {
+      const a1 = (i / n) * Math.PI * 2;
+      const a2 = ((i+1) / n) * Math.PI * 2;
+      state.mirrors.push({
+        a: { x: cx + Math.cos(a1)*R, y: cy + Math.sin(a1)*R },
+        b: { x: cx + Math.cos(a2)*R, y: cy + Math.sin(a2)*R },
+      });
+    }
+    state.light = { x: cx + (Math.random()-0.5)*R*0.6, y: cy + (Math.random()-0.5)*R*0.6 };
+    state.angleDeg = Math.random()*360;
+  } else if (preset === 1) {
+    // Zigzag tunnel: two nearly-parallel walls
+    const tilt = (Math.random()*0.15) + 0.02;
+    const top = cy - R*0.5, bot = cy + R*0.5;
+    const segs = 5;
+    const spanX = R*1.6;
+    for (let i = 0; i < segs; i++) {
+      const x1 = cx - spanX/2 + (spanX/segs)*i;
+      const x2 = cx - spanX/2 + (spanX/segs)*(i+1);
+      state.mirrors.push({ a:{x:x1,y:top + (i%2?tilt*100:-tilt*100)}, b:{x:x2,y:top + ((i+1)%2?tilt*100:-tilt*100)} });
+      state.mirrors.push({ a:{x:x1,y:bot - (i%2?tilt*100:-tilt*100)}, b:{x:x2,y:bot - ((i+1)%2?tilt*100:-tilt*100)} });
+    }
+    state.light = { x: cx - spanX/2 + 20, y: cy };
+    state.angleDeg = -5 + Math.random()*10;
+  } else if (preset === 2) {
+    // Star burst: radial mirrors around a center light
+    const n = 6 + Math.floor(Math.random()*5);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random()*0.3;
+      const inner = R*0.45, outer = R*0.95;
+      state.mirrors.push({
+        a: { x: cx + Math.cos(a)*inner, y: cy + Math.sin(a)*inner },
+        b: { x: cx + Math.cos(a)*outer, y: cy + Math.sin(a)*outer },
+      });
+    }
+    state.light = { x: cx, y: cy };
+    state.angleDeg = Math.random()*360;
+  } else if (preset === 3) {
+    // Random chaos: scattered mirrors
+    const n = 8 + Math.floor(Math.random()*6);
+    for (let i = 0; i < n; i++) {
+      const px = cx + (Math.random()-0.5) * R*2;
+      const py = cy + (Math.random()-0.5) * R*1.4;
+      const len = 60 + Math.random()*120;
+      const ang = Math.random() * Math.PI;
+      state.mirrors.push({
+        a: { x: px - Math.cos(ang)*len/2, y: py - Math.sin(ang)*len/2 },
+        b: { x: px + Math.cos(ang)*len/2, y: py + Math.sin(ang)*len/2 },
+      });
+    }
+    state.light = { x: cx + (Math.random()-0.5)*100, y: cy + (Math.random()-0.5)*100 };
+    state.angleDeg = Math.random()*360;
+  } else {
+    // Concentric arc: two curved rings of mirror segments
+    const rings = [R*0.55, R*0.95];
+    rings.forEach((rr, ri) => {
+      const n = 10 + ri*4;
+      for (let i = 0; i < n; i++) {
+        if (Math.random() < 0.25) continue; // gaps
+        const a1 = (i / n) * Math.PI * 2;
+        const a2 = ((i+0.7) / n) * Math.PI * 2;
+        state.mirrors.push({
+          a: { x: cx + Math.cos(a1)*rr, y: cy + Math.sin(a1)*rr },
+          b: { x: cx + Math.cos(a2)*rr, y: cy + Math.sin(a2)*rr },
+        });
+      }
+    });
+    state.light = { x: cx, y: cy };
+    state.angleDeg = Math.random()*360;
+  }
+  document.getElementById('angle').value = Math.round(state.angleDeg);
+}
+
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+function pt(e){ const r = canvas.getBoundingClientRect(); return {x: e.clientX-r.left, y: e.clientY-r.top}; }
+
+function pickHandle(p) {
+  if (dist(p, state.light) < 12) return { type:'light' };
+  for (let i=0;i<state.mirrors.length;i++){
+    if (dist(p, state.mirrors[i].a) < 10) return { type:'mirror-a', i };
+    if (dist(p, state.mirrors[i].b) < 10) return { type:'mirror-b', i };
+    // midpoint drag for whole mirror
+    const mid = { x:(state.mirrors[i].a.x+state.mirrors[i].b.x)/2, y:(state.mirrors[i].a.y+state.mirrors[i].b.y)/2 };
+    if (dist(p, mid) < 10) return { type:'mirror-mid', i };
+  }
+  return null;
+}
+
+canvas.addEventListener('mousedown', e => {
+  const p = pt(e);
+  if (state.tool === 'mirror') {
+    if (!state.pendingMirror) state.pendingMirror = { a: p, b: p };
+    else { state.mirrors.push({ a: state.pendingMirror.a, b: p }); state.pendingMirror = null; }
+    draw(); return;
+  }
+  if (state.tool === 'delete') {
+    const h = pickHandle(p);
+    if (h && h.type.startsWith('mirror')) { state.mirrors.splice(h.i,1); draw(); }
+    return;
+  }
+  if (state.tool === 'light') {
+    state.light = p; draw(); return;
+  }
+  // select
+  const h = pickHandle(p);
+  if (h) state.drag = { handle: h, start: p };
+});
+canvas.addEventListener('mousemove', e => {
+  const p = pt(e);
+  if (state.pendingMirror) { state.pendingMirror.b = p; draw(); return; }
+  if (!state.drag) return;
+  const h = state.drag.handle;
+  if (h.type === 'light') state.light = p;
+  else if (h.type === 'mirror-a') state.mirrors[h.i].a = p;
+  else if (h.type === 'mirror-b') state.mirrors[h.i].b = p;
+  else if (h.type === 'mirror-mid') {
+    const m = state.mirrors[h.i];
+    const mid = {x:(m.a.x+m.b.x)/2, y:(m.a.y+m.b.y)/2};
+    const dx = p.x-mid.x, dy = p.y-mid.y;
+    m.a = {x:m.a.x+dx, y:m.a.y+dy}; m.b = {x:m.b.x+dx, y:m.b.y+dy};
+  }
+  draw();
+});
+window.addEventListener('mouseup', () => { state.drag = null; });
+
+// Ray-segment intersection. Returns { t, u, point } where t is along ray, u along segment [0,1].
+function raySegmentIntersect(ro, rd, a, b) {
+  const s1x = rd.x, s1y = rd.y;
+  const s2x = b.x - a.x, s2y = b.y - a.y;
+  const denom = -s2x * s1y + s1x * s2y;
+  if (Math.abs(denom) < 1e-9) return null;
+  const s = (-s1y * (ro.x - a.x) + s1x * (ro.y - a.y)) / denom;
+  const t = ( s2x * (ro.y - a.y) - s2y * (ro.x - a.x)) / denom;
+  if (t > 1e-6 && s >= 0 && s <= 1) {
+    return { t, u: s, point: { x: ro.x + t*s1x, y: ro.y + t*s1y } };
+  }
+  return null;
+}
+
+// Reflect direction d across mirror with endpoints a,b (using mirror as line, normal perpendicular).
+function reflect(d, a, b) {
+  const mx = b.x - a.x, my = b.y - a.y;
+  const ml = Math.hypot(mx, my);
+  const nx = -my/ml, ny = mx/ml; // normal
+  const dot = d.x*nx + d.y*ny;
+  return { x: d.x - 2*dot*nx, y: d.y - 2*dot*ny };
+}
+
+function traceRay() {
+  const segments = [];
+  let pos = { ...state.light };
+  const rad = state.angleDeg * Math.PI / 180;
+  let dir = { x: Math.cos(rad), y: Math.sin(rad) };
+  let lastMirror = -1;
+  for (let bounce = 0; bounce < state.maxBounces; bounce++) {
+    let best = null, bestIdx = -1;
+    for (let i = 0; i < state.mirrors.length; i++) {
+      if (i === lastMirror) continue;
+      const m = state.mirrors[i];
+      const hit = raySegmentIntersect(pos, dir, m.a, m.b);
+      if (hit && (!best || hit.t < best.t)) { best = hit; bestIdx = i; }
+    }
+    if (!best) {
+      // extend to canvas edge
+      const far = { x: pos.x + dir.x*3000, y: pos.y + dir.y*3000 };
+      segments.push({ from: pos, to: far, length: dist(pos, far), escaped: true });
+      break;
+    }
+    const m = state.mirrors[bestIdx];
+    const mx = m.b.x - m.a.x, my = m.b.y - m.a.y;
+    const ml = Math.hypot(mx, my);
+    const nx = -my/ml, ny = mx/ml;
+    // incidence angle from normal: incoming direction is `dir`, but angle uses -dir vs normal
+    const cosI = Math.abs(-dir.x*nx + -dir.y*ny);
+    const angleFromNormal = Math.acos(Math.max(-1, Math.min(1, cosI))) * 180/Math.PI;
+    segments.push({
+      from: pos, to: best.point, length: dist(pos, best.point),
+      hitMirror: bestIdx, hitPoint: best.point,
+      angleFromNormal, angleFromSurface: 90 - angleFromNormal,
+      normal: { x: nx, y: ny }, mirrorDir: { x: mx/ml, y: my/ml },
+      incoming: { x: dir.x, y: dir.y }
+    });
+    pos = best.point;
+    dir = reflect(dir, m.a, m.b);
+    segments[segments.length-1].outgoing = { x: dir.x, y: dir.y };
+    // nudge to avoid re-hit
+    pos = { x: pos.x + dir.x*0.001, y: pos.y + dir.y*0.001 };
+    lastMirror = bestIdx;
+  }
+  return segments;
+}
+
+function draw() {
+  ctx.fillStyle = '#0e1116';
+  ctx.fillRect(0,0,canvas.width, canvas.height);
+
+  // grid
+  ctx.strokeStyle = '#1a1f27'; ctx.lineWidth = 1;
+  for (let x=0; x<canvas.width; x+=40){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke(); }
+  for (let y=0; y<canvas.height; y+=40){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke(); }
+
+  // mirrors
+  state.mirrors.forEach(m => {
+    ctx.strokeStyle = '#7ee7ff'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(m.a.x,m.a.y); ctx.lineTo(m.b.x,m.b.y); ctx.stroke();
+    // reflective hash marks on back side
+    const mx = m.b.x - m.a.x, my = m.b.y - m.a.y; const ml = Math.hypot(mx,my);
+    const nx = -my/ml, ny = mx/ml;
+    ctx.strokeStyle = '#4a6a75'; ctx.lineWidth = 1;
+    const steps = Math.max(2, Math.floor(ml/10));
+    for (let i=1;i<steps;i++){
+      const t = i/steps;
+      const px = m.a.x + mx*t, py = m.a.y + my*t;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px - nx*8 - (mx/ml)*4, py - ny*8 - (my/ml)*4);
+      ctx.stroke();
+    }
+    // endpoint handles
+    [m.a, m.b].forEach(p => {
+      ctx.fillStyle = '#7ee7ff'; ctx.beginPath(); ctx.arc(p.x,p.y,5,0,Math.PI*2); ctx.fill();
+    });
+  });
+
+  // pending mirror
+  if (state.pendingMirror) {
+    ctx.strokeStyle = '#7ee7ff88'; ctx.setLineDash([6,4]); ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(state.pendingMirror.a.x,state.pendingMirror.a.y);
+    ctx.lineTo(state.pendingMirror.b.x,state.pendingMirror.b.y); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // ray
+  const segments = traceRay();
+  let total = 0;
+  segments.forEach((s, i) => {
+    total += s.length;
+    const grad = ctx.createLinearGradient(s.from.x, s.from.y, s.to.x, s.to.y);
+    grad.addColorStop(0, `hsl(${45 - i*8}, 100%, 65%)`);
+    grad.addColorStop(1, `hsl(${45 - (i+1)*8}, 100%, 55%)`);
+    ctx.strokeStyle = grad; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(s.from.x, s.from.y); ctx.lineTo(s.to.x, s.to.y); ctx.stroke();
+
+    // glow
+    ctx.strokeStyle = `hsla(${45-i*8},100%,70%,0.25)`; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(s.from.x, s.from.y); ctx.lineTo(s.to.x, s.to.y); ctx.stroke();
+
+    // length label
+    const mx = (s.from.x+s.to.x)/2, my = (s.from.y+s.to.y)/2;
+    const label = `${s.length.toFixed(0)}`;
+    ctx.font = '12px -apple-system, system-ui, sans-serif';
+    const w = ctx.measureText(label).width + 8;
+    ctx.fillStyle = 'rgba(14,17,22,0.85)';
+    ctx.fillRect(mx - w/2, my - 9, w, 18);
+    ctx.fillStyle = '#ffd479';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my);
+
+    // hit point marker + angle visualization
+    if (!s.escaped && s.hitPoint && s.outgoing) {
+      const hp = s.hitPoint;
+      ctx.fillStyle = '#ffd479'; ctx.beginPath(); ctx.arc(hp.x, hp.y, 3, 0, Math.PI*2); ctx.fill();
+
+      // Choose normal pointing toward the incoming side (same half-space as -incoming)
+      let nsx = s.normal.x, nsy = s.normal.y;
+      const inv = { x: -s.incoming.x, y: -s.incoming.y };
+      if (inv.x*nsx + inv.y*nsy < 0) { nsx = -nsx; nsy = -nsy; }
+
+      // dashed normal line — extends from surface into incoming half-space (and a stub into the other side for clarity)
+      const nLen = 34;
+      ctx.strokeStyle = '#ff7ea8aa'; ctx.setLineDash([4,3]); ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hp.x - nsx*10, hp.y - nsy*10);
+      ctx.lineTo(hp.x + nsx*nLen, hp.y + nsy*nLen);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const angN = Math.atan2(nsy, nsx);
+      const angInv = Math.atan2(inv.y, inv.x);
+      const angOut = Math.atan2(s.outgoing.y, s.outgoing.x);
+      const shortDelta = (a, b) => { let d = b - a; while (d > Math.PI) d -= 2*Math.PI; while (d < -Math.PI) d += 2*Math.PI; return d; };
+      const dIn = shortDelta(angN, angInv);   // from normal to incoming-reversed
+      const dOut = shortDelta(angN, angOut);  // from normal to outgoing
+
+      const drawArcLabel = (delta, color) => {
+        const arcR = 24;
+        ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (delta >= 0) ctx.arc(hp.x, hp.y, arcR, angN, angN + delta, false);
+        else ctx.arc(hp.x, hp.y, arcR, angN, angN + delta, true);
+        ctx.stroke();
+        const midAng = angN + delta/2;
+        const lx = hp.x + Math.cos(midAng) * (arcR + 16);
+        const ly = hp.y + Math.sin(midAng) * (arcR + 16);
+        const aLabel = `${(Math.abs(delta)*180/Math.PI).toFixed(1)}°`;
+        ctx.font = '12px -apple-system, system-ui, sans-serif';
+        const aw = ctx.measureText(aLabel).width + 8;
+        ctx.fillStyle = 'rgba(14,17,22,0.9)';
+        ctx.fillRect(lx - aw/2, ly - 9, aw, 18);
+        ctx.fillStyle = color;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(aLabel, lx, ly);
+      };
+      drawArcLabel(dIn, '#ff7ea8');    // angle of incidence
+      drawArcLabel(dOut, '#7ee7ff');   // angle of reflection
+    }
+  });
+
+  // light source
+  const l = state.light;
+  const glow = ctx.createRadialGradient(l.x, l.y, 2, l.x, l.y, 30);
+  glow.addColorStop(0, 'rgba(255,220,120,1)');
+  glow.addColorStop(1, 'rgba(255,220,120,0)');
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(l.x, l.y, 30, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#fff8d6'; ctx.beginPath(); ctx.arc(l.x, l.y, 7, 0, Math.PI*2); ctx.fill();
+
+  // direction arrow
+  const rad = state.angleDeg * Math.PI/180;
+  ctx.strokeStyle = '#fff8d6'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(l.x, l.y);
+  ctx.lineTo(l.x + Math.cos(rad)*22, l.y + Math.sin(rad)*22);
+  ctx.stroke();
+
+  document.getElementById('total-val').textContent = total.toFixed(1);
+}
+
+resize();
+</script>
+</body>
+</html>
